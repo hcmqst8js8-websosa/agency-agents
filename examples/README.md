@@ -39,6 +39,25 @@ These examples answer the question: *"What does it actually look like when the f
 
 **Key takeaway:** All 8 agents ran in parallel and produced coherent, cross-referencing plans without coordination overhead. The output demonstrates the agency's ability to go from "find an opportunity" to "here's the full blueprint" in a single session.
 
+### [workflow-opa-marketing-funnels.md](./workflow-opa-marketing-funnels.md)
+
+**What:** Three plug-and-play marketing funnel workflows using the OPA (One Primary Action) framework — each converts content attention into clients, subscribers, or retainers.
+
+**The scenario:** An AI agency wants repeatable systems for turning content into revenue. The OPA framework structures every funnel as four stages: Touch → Long Form Asset → Email List → Offer. Three concrete tracks are provided for different content types and offer goals.
+
+**Agents used:**
+| Agent | Role |
+|-------|------|
+| Podcast Strategist 🎧 | Episode brief, show notes, distribution plan |
+| Content Creator ✍️ | Lead magnet PDF, YouTube script, newsletter copy, email sequences |
+| Growth Hacker 🚀 | Email capture optimization, waitlist mechanics, viral loops |
+| Outbound Strategist 🎯 | Nurture sequences, waitlist emails, retainer pitch |
+| Deal Strategist | Discovery call framework and qualification criteria |
+| Reddit Community Builder 🏘️ | Community post strategy and cross-post plan |
+| Workflow Architect 🗺️ | Notion template database spec and instruction page |
+
+**Key takeaway:** The OPA pattern works across content formats — swap the touch (podcast, newsletter, community post) and asset (PDF, video, template) while keeping the same email-to-offer structure. Each agent handles exactly one stage; the handoff is a paste of the previous output.
+
 ## Adding New Examples
 
 If you run an interesting multi-agent exercise, consider adding it here. Good examples show:
