@@ -1,0 +1,19 @@
+# Intermediate pipeline assets (generated at runtime)
+.tmp/
+
+# Final deliverable outputs
+deliverables/
+
+# Secrets — never commit the populated .env
+.env
+
+# Python runtime artifacts
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# OS noise
+.DS_Store
+Thumbs.db

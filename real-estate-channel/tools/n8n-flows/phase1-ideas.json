@@ -1,0 +1,421 @@
+{
+  "name": "Phase 1 — Idea Generation & Script Writing",
+  "nodes": [
+    {
+      "id": "node-schedule-trigger",
+      "name": "Weekly Trigger (Monday 8am UTC)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [100, 300],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * 1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "node-set-context",
+      "name": "Set Pipeline Context",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [300, 300],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            { "id": "1", "name": "niche", "value": "AI tools for real estate agents", "type": "string" },
+            { "id": "2", "name": "target_audience", "value": "Real estate agents, team leads, and brokers", "type": "string" },
+            { "id": "3", "name": "today_date", "value": "={{ $now.format('yyyy-MM-dd') }}", "type": "string" },
+            { "id": "4", "name": "current_year", "value": "={{ $now.year }}", "type": "string" }
+          ]
+        }
+      }
+    },
+    {
+      "id": "node-claude-ideas",
+      "name": "Claude — Generate 10 Ideas",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [500, 300],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "anthropic-version", "value": "2023-06-01" },
+            { "name": "x-api-key", "value": "={{ $credentials.httpHeaderAuth.value }}" }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "=",
+              "value": "={{ JSON.stringify({ model: 'claude-opus-4-5', max_tokens: 2048, messages: [{ role: 'user', content: $('Set Pipeline Context').first().json.prompt_5_1.replace('[NICHE]', $json.niche).replace('[TARGET_AUDIENCE]', $json.target_audience).replace('[TODAY_DATE]', $json.today_date).replace('[CURRENT_YEAR]', $json.current_year).replace('[TRENDING_TOPICS]', '') }] }) }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "PLACEHOLDER_ANTHROPIC_CRED_ID",
+          "name": "Anthropic API Key"
+        }
+      }
+    },
+    {
+      "id": "node-parse-ideas",
+      "name": "Parse Ideas JSON",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [700, 300],
+      "parameters": {
+        "jsCode": "const responseText = $input.first().json.content[0].text;\nconst cleaned = responseText.replace(/```json\\n?/g, '').replace(/```\\n?/g, '').trim();\nconst ideas = JSON.parse(cleaned);\nreturn ideas.map(idea => ({ json: idea }));"
+      }
+    },
+    {
+      "id": "node-claude-score",
+      "name": "Claude — Score Ideas",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [900, 300],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "anthropic-version", "value": "2023-06-01" },
+            { "name": "x-api-key", "value": "={{ $credentials.httpHeaderAuth.value }}" }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "=",
+              "value": "={{ JSON.stringify({ model: 'claude-opus-4-5', max_tokens: 2048, messages: [{ role: 'user', content: $('Set Pipeline Context').first().json.prompt_5_2.replace('[IDEAS_JSON]', JSON.stringify($input.all().map(i => i.json))) }] }) }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "PLACEHOLDER_ANTHROPIC_CRED_ID",
+          "name": "Anthropic API Key"
+        }
+      }
+    },
+    {
+      "id": "node-filter-top5",
+      "name": "Filter Top 5 Ideas",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1100, 300],
+      "parameters": {
+        "jsCode": "const responseText = $input.first().json.content[0].text;\nconst cleaned = responseText.replace(/```json\\n?/g, '').replace(/```\\n?/g, '').trim();\nconst ideas = JSON.parse(cleaned);\nconst sorted = ideas.sort((a, b) => b.overall_score - a.overall_score);\nconst top5 = sorted.slice(0, 5).map(idea => ({ ...idea, status: 'pending' }));\nreturn top5.map(idea => ({ json: idea }));"
+      }
+    },
+    {
+      "id": "node-sheets-log",
+      "name": "Google Sheets — Log Ideas",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1300, 300],
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.GOOGLE_SHEETS_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Ideas",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "date": "={{ $now.format('yyyy-MM-dd') }}",
+            "idea_id": "={{ $json.idea_id }}",
+            "title": "={{ $json.title }}",
+            "hook_angle": "={{ $json.hook_angle }}",
+            "search_volume": "={{ $json.search_volume }}",
+            "monetization": "={{ $json.monetization }}",
+            "score": "={{ $json.overall_score }}",
+            "status": "pending",
+            "script_url": ""
+          }
+        }
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "PLACEHOLDER_GOOGLE_SHEETS_CRED_ID",
+          "name": "Google Sheets"
+        }
+      }
+    },
+    {
+      "id": "node-slack-ideas",
+      "name": "Slack — Notify Ideas Ready",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1500, 300],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SLACK_WEBHOOK_URL }}",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "=",
+              "value": "={{ JSON.stringify({ text: '*🎬 5 video ideas ready for approval*\\n\\n' + $input.all().map((i, n) => `${n+1}. *${i.json.title}* (score: ${i.json.overall_score})\\n   ${i.json.hook_angle}`).join('\\n\\n') + '\\n\\n_POST to `{{ $env.N8N_WEBHOOK_BASE_URL }}/webhook/idea-approval` with `{\"idea_id\": \"...\"}` to approve._' }) }}"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "node-webhook-approval",
+      "name": "Webhook — Receive Approval",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [1700, 300],
+      "parameters": {
+        "path": "idea-approval",
+        "httpMethod": "POST",
+        "responseMode": "responseNode"
+      }
+    },
+    {
+      "id": "node-sheets-read",
+      "name": "Google Sheets — Read Approved Idea",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1900, 300],
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.GOOGLE_SHEETS_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Ideas",
+          "mode": "name"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "idea_id",
+              "lookupValue": "={{ $json.body.idea_id }}"
+            }
+          ]
+        }
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "PLACEHOLDER_GOOGLE_SHEETS_CRED_ID",
+          "name": "Google Sheets"
+        }
+      }
+    },
+    {
+      "id": "node-claude-script",
+      "name": "Claude — Generate Full Script",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2100, 300],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "anthropic-version", "value": "2023-06-01" },
+            { "name": "x-api-key", "value": "={{ $credentials.httpHeaderAuth.value }}" }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "=",
+              "value": "={{ JSON.stringify({ model: 'claude-opus-4-5', max_tokens: 4096, messages: [{ role: 'user', content: $('Set Pipeline Context').first().json.prompt_5_3.replace('[VIDEO_TITLE]', $json.title).replace('[HOOK_ANGLE]', $json.hook_angle).replace('[TARGET_DURATION_MINUTES]', '8').replace('[KEY_POINTS]', '') }] }) }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "PLACEHOLDER_ANTHROPIC_CRED_ID",
+          "name": "Anthropic API Key"
+        }
+      }
+    },
+    {
+      "id": "node-extract-script",
+      "name": "Extract Script & Generate Slug",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2300, 300],
+      "parameters": {
+        "jsCode": "const scriptText = $input.first().json.content[0].text;\nconst titleRaw = $('Google Sheets — Read Approved Idea').first().json.title || 'video';\nconst slug = titleRaw.toLowerCase().replace(/[^a-z0-9\\s-]/g, '').replace(/\\s+/g, '-').replace(/-+/g, '-').slice(0, 60);\nconst today = new Date().toISOString().split('T')[0];\nconst fullSlug = `${today}-${slug}`;\nreturn [{ json: { script: scriptText, slug: fullSlug, title: titleRaw } }];"
+      }
+    },
+    {
+      "id": "node-drive-upload-script",
+      "name": "Google Drive — Upload Script",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [2500, 300],
+      "parameters": {
+        "operation": "upload",
+        "name": "=script-{{ $json.slug }}.md",
+        "parents": ["={{ $env.GOOGLE_DRIVE_FOLDER_ID }}"],
+        "inputDataFieldName": "script",
+        "options": {
+          "googleFileConversion": {
+            "conversion": {
+              "doNotConvert": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "PLACEHOLDER_GOOGLE_DRIVE_CRED_ID",
+          "name": "Google Drive"
+        }
+      }
+    },
+    {
+      "id": "node-sheets-update",
+      "name": "Google Sheets — Update Status to Scripted",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [2700, 300],
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.GOOGLE_SHEETS_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Ideas",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "idea_id": "={{ $('Google Sheets — Read Approved Idea').first().json.idea_id }}",
+            "status": "scripted",
+            "script_url": "={{ $('Google Drive — Upload Script').first().json.webViewLink }}"
+          }
+        }
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "PLACEHOLDER_GOOGLE_SHEETS_CRED_ID",
+          "name": "Google Sheets"
+        }
+      }
+    },
+    {
+      "id": "node-slack-script-ready",
+      "name": "Slack — Notify Script Ready",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2900, 300],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SLACK_WEBHOOK_URL }}",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "=",
+              "value": "={{ JSON.stringify({ text: `*📝 Script ready for review*\\n\\nTitle: *${$('Extract Script & Generate Slug').first().json.title}*\\nScript: ${$('Google Drive — Upload Script').first().json.webViewLink}\\n\\nReview the script, then send the assets-ready webhook to begin Phase 2.` }) }}"
+            }
+          ]
+        },
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Weekly Trigger (Monday 8am UTC)": {
+      "main": [[{ "node": "Set Pipeline Context", "type": "main", "index": 0 }]]
+    },
+    "Set Pipeline Context": {
+      "main": [[{ "node": "Claude — Generate 10 Ideas", "type": "main", "index": 0 }]]
+    },
+    "Claude — Generate 10 Ideas": {
+      "main": [[{ "node": "Parse Ideas JSON", "type": "main", "index": 0 }]]
+    },
+    "Parse Ideas JSON": {
+      "main": [[{ "node": "Claude — Score Ideas", "type": "main", "index": 0 }]]
+    },
+    "Claude — Score Ideas": {
+      "main": [[{ "node": "Filter Top 5 Ideas", "type": "main", "index": 0 }]]
+    },
+    "Filter Top 5 Ideas": {
+      "main": [[{ "node": "Google Sheets — Log Ideas", "type": "main", "index": 0 }]]
+    },
+    "Google Sheets — Log Ideas": {
+      "main": [[{ "node": "Slack — Notify Ideas Ready", "type": "main", "index": 0 }]]
+    },
+    "Slack — Notify Ideas Ready": {
+      "main": [[{ "node": "Webhook — Receive Approval", "type": "main", "index": 0 }]]
+    },
+    "Webhook — Receive Approval": {
+      "main": [[{ "node": "Google Sheets — Read Approved Idea", "type": "main", "index": 0 }]]
+    },
+    "Google Sheets — Read Approved Idea": {
+      "main": [[{ "node": "Claude — Generate Full Script", "type": "main", "index": 0 }]]
+    },
+    "Claude — Generate Full Script": {
+      "main": [[{ "node": "Extract Script & Generate Slug", "type": "main", "index": 0 }]]
+    },
+    "Extract Script & Generate Slug": {
+      "main": [[{ "node": "Google Drive — Upload Script", "type": "main", "index": 0 }]]
+    },
+    "Google Drive — Upload Script": {
+      "main": [[{ "node": "Google Sheets — Update Status to Scripted", "type": "main", "index": 0 }]]
+    },
+    "Google Sheets — Update Status to Scripted": {
+      "main": [[{ "node": "Slack — Notify Script Ready", "type": "main", "index": 0 }]]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": ""
+  },
+  "tags": ["real-estate-channel", "phase1", "ideas"],
+  "meta": {
+    "instanceId": "real-estate-channel-pipeline",
+    "notes": "SETUP: After import, replace all PLACEHOLDER_*_CRED_ID values with your real N8N credential IDs. Set env vars: GOOGLE_SHEETS_ID, GOOGLE_DRIVE_FOLDER_ID, SLACK_WEBHOOK_URL, N8N_WEBHOOK_BASE_URL. Load prompt text from the prompts/ directory into the Set Pipeline Context node as prompt_5_1, prompt_5_2, prompt_5_3 fields."
+  }
+}
