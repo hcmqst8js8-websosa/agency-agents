@@ -1,0 +1,245 @@
+{
+  "name": "Phase 2 — B-Roll Generation + Asset Assembly",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "minutes", "minutesInterval": 5 }]
+        }
+      },
+      "name": "Poll Every 5 Minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "operation": "readRows",
+        "sheetId": "={{ $env.CONTENT_SHEET_ID }}",
+        "sheetName": "ideas",
+        "filtersUI": {
+          "conditions": [
+            { "keyName": "status", "condition": "equal", "keyValue": "RENDERED" }
+          ]
+        }
+      },
+      "name": "Fetch RENDERED Rows",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "number": [{ "value1": "={{ $json.length }}", "operation": "larger", "value2": 0 }]
+        }
+      },
+      "name": "Has RENDERED Items?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "operation": "readDocument",
+        "documentId": "={{ $json.broll_url.match(/\\/d\\/([^/]+)/)[1] }}"
+      },
+      "name": "Read B-Roll Cues Doc",
+      "type": "n8n-nodes-base.googleDocs",
+      "typeVersion": 2,
+      "position": [900, 200]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse B-roll cues JSON from the document content\nconst docText = $input.first().json.body || $input.first().json.content || '';\nconst match = docText.match(/\\[.*\\]/s);\nif (!match) return [{ json: { cues: [], ...($input.first().json) } }];\n\nconst cues = JSON.parse(match[0]);\nreturn [{ json: { cues, ...($input.first().json) } }];"
+      },
+      "name": "Parse Cues JSON",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1120, 200]
+    },
+    {
+      "parameters": {
+        "operation": "createFolder",
+        "name": "={{ $now.format('YYYY-MM-DD') }}-{{ $json.topic.toLowerCase().replace(/\\s+/g, '-').replace(/[^a-z0-9-]/g, '') }}",
+        "folderId": "={{ $env.ASSET_BUNDLES_FOLDER_ID }}"
+      },
+      "name": "Create Asset Bundle Folder",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [1340, 200]
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": "cues",
+        "options": {}
+      },
+      "name": "Split Into Individual Cues",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [1560, 200]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            { "value1": "={{ $json.show_avatar }}", "operation": "equal", "value2": false }
+          ]
+        }
+      },
+      "name": "Is B-Roll Cue?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [1780, 200]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash-exp:generateContent?key={{ $env.GEMINI_API_KEY }}",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "contents",
+              "value": "=[{\"parts\":[{\"text\":\"{{ $json.prompt }} Cinematic, photorealistic, 16:9 aspect ratio, no human faces, professional real estate photography style, warm golden hour light.\"}]}]"
+            },
+            {
+              "name": "generationConfig",
+              "value": "={\"responseModalities\":[\"IMAGE\"]}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Generate B-Roll Image (Gemini)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [2000, 100]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Decode base64 image from Gemini response\nconst parts = $input.first().json.candidates[0].content.parts;\nconst imagePart = parts.find(p => p.inlineData);\nif (!imagePart) throw new Error('No image in Gemini response');\n\nconst base64Data = imagePart.inlineData.data;\nconst mimeType = imagePart.inlineData.mimeType || 'image/jpeg';\n\nreturn [{\n  json: { ...$input.first().json },\n  binary: {\n    data: {\n      data: base64Data,\n      mimeType,\n      fileName: `${$input.first().json.timestamp_start.replace(':', '-')}.jpg`\n    }\n  }\n}];"
+      },
+      "name": "Decode Image",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2220, 100]
+    },
+    {
+      "parameters": {
+        "operation": "upload",
+        "folderId": "={{ $('Create Asset Bundle Folder').item.json.id }}",
+        "binaryPropertyName": "data",
+        "fileName": "={{ $json.timestamp_start.replace(':', '-') }}.jpg"
+      },
+      "name": "Upload B-Roll to Bundle",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [2440, 100]
+    },
+    {
+      "parameters": {
+        "amount": 7,
+        "unit": "seconds"
+      },
+      "name": "Rate Limit Delay",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1,
+      "position": [2220, 300]
+    },
+    {
+      "parameters": {
+        "aggregate": "aggregateAllItemData",
+        "options": {}
+      },
+      "name": "Collect All Results",
+      "type": "n8n-nodes-base.aggregate",
+      "typeVersion": 1,
+      "position": [2660, 200]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build assembly manifest\nconst items = $input.first().json.data;\nconst segments = items.map(item => ({\n  start: item.timestamp_start,\n  end: item.timestamp_end,\n  type: item.show_avatar ? 'avatar' : 'broll',\n  asset: item.show_avatar ? 'avatar.mp4' : `broll/${item.timestamp_start.replace(':', '-')}.jpg`,\n  drive_url: item.drive_url || null\n}));\n\nconst manifest = {\n  created_at: new Date().toISOString(),\n  avatar_mp4: 'avatar.mp4',\n  segments\n};\n\nreturn [{ json: { manifest: JSON.stringify(manifest, null, 2), ...($input.first().json) } }];"
+      },
+      "name": "Build Assembly Manifest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2880, 200]
+    },
+    {
+      "parameters": {
+        "operation": "upload",
+        "folderId": "={{ $('Create Asset Bundle Folder').item.json.id }}",
+        "fileContent": "={{ $json.manifest }}",
+        "fileName": "assembly-manifest.json",
+        "mimeType": "application/json"
+      },
+      "name": "Save Manifest to Bundle",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [3100, 200]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "sheetId": "={{ $env.CONTENT_SHEET_ID }}",
+        "sheetName": "ideas",
+        "columnToMatchOn": "heygen_video_id",
+        "valueToMatchOn": "={{ $json.heygen_video_id }}",
+        "fieldsUi": {
+          "values": [
+            { "column": "status", "fieldValue": "BROLL_READY" },
+            { "column": "asset_bundle_url", "fieldValue": "={{ $('Create Asset Bundle Folder').item.json.webViewLink }}" }
+          ]
+        }
+      },
+      "name": "Update Sheet: BROLL_READY",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [3320, 200]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": "={{ $env.SLACK_CHANNEL_CONTENT }}",
+        "text": "=:framed_picture: *Asset bundle ready:* {{ $json.topic }}\n{{ $('Create Asset Bundle Folder').item.json.webViewLink }}\n\nOpen CapCut or trigger Submagic assembly.",
+        "otherOptions": {}
+      },
+      "name": "Slack: Bundle Ready",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2,
+      "position": [3540, 200]
+    }
+  ],
+  "connections": {
+    "Poll Every 5 Minutes": { "main": [[{ "node": "Fetch RENDERED Rows", "type": "main", "index": 0 }]] },
+    "Fetch RENDERED Rows": { "main": [[{ "node": "Has RENDERED Items?", "type": "main", "index": 0 }]] },
+    "Has RENDERED Items?": { "main": [[{ "node": "Read B-Roll Cues Doc", "type": "main", "index": 0 }]] },
+    "Read B-Roll Cues Doc": { "main": [[{ "node": "Parse Cues JSON", "type": "main", "index": 0 }]] },
+    "Parse Cues JSON": { "main": [[{ "node": "Create Asset Bundle Folder", "type": "main", "index": 0 }]] },
+    "Create Asset Bundle Folder": { "main": [[{ "node": "Split Into Individual Cues", "type": "main", "index": 0 }]] },
+    "Split Into Individual Cues": { "main": [[{ "node": "Is B-Roll Cue?", "type": "main", "index": 0 }]] },
+    "Is B-Roll Cue?": {
+      "main": [
+        [{ "node": "Generate B-Roll Image (Gemini)", "type": "main", "index": 0 }],
+        [{ "node": "Rate Limit Delay", "type": "main", "index": 0 }]
+      ]
+    },
+    "Generate B-Roll Image (Gemini)": { "main": [[{ "node": "Decode Image", "type": "main", "index": 0 }]] },
+    "Decode Image": { "main": [[{ "node": "Upload B-Roll to Bundle", "type": "main", "index": 0 }]] },
+    "Upload B-Roll to Bundle": { "main": [[{ "node": "Collect All Results", "type": "main", "index": 0 }]] },
+    "Rate Limit Delay": { "main": [[{ "node": "Collect All Results", "type": "main", "index": 0 }]] },
+    "Collect All Results": { "main": [[{ "node": "Build Assembly Manifest", "type": "main", "index": 0 }]] },
+    "Build Assembly Manifest": { "main": [[{ "node": "Save Manifest to Bundle", "type": "main", "index": 0 }]] },
+    "Save Manifest to Bundle": { "main": [[{ "node": "Update Sheet: BROLL_READY", "type": "main", "index": 0 }]] },
+    "Update Sheet: BROLL_READY": { "main": [[{ "node": "Slack: Bundle Ready", "type": "main", "index": 0 }]] }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveExecutionProgress": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "tags": ["real-estate-avatar", "phase2"],
+  "pinData": {}
+}

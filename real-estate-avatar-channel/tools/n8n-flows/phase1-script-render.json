@@ -1,0 +1,358 @@
+{
+  "name": "Phase 1 — Script Generation + HeyGen Render",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "minutes", "minutesInterval": 15 }]
+        }
+      },
+      "name": "Poll Every 15 Minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "operation": "readRows",
+        "sheetId": "={{ $env.CONTENT_SHEET_ID }}",
+        "sheetName": "ideas",
+        "filtersUI": {
+          "conditions": [
+            { "keyName": "status", "condition": "equal", "keyValue": "APPROVED" }
+          ]
+        },
+        "options": { "returnFirstMatch": false }
+      },
+      "name": "Fetch Approved Ideas",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "number": [{ "value1": "={{ $json.length }}", "operation": "larger", "value2": 0 }]
+        }
+      },
+      "name": "Any New Ideas?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "name": "Process One at a Time",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 2,
+      "position": [900, 200]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "anthropic-version", "value": "2023-06-01" },
+            { "name": "x-api-key", "value": "={{ $env.ANTHROPIC_API_KEY }}" }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "model",
+              "value": "claude-opus-4-7"
+            },
+            {
+              "name": "max_tokens",
+              "value": "4096"
+            },
+            {
+              "name": "messages",
+              "value": "=[{\"role\": \"user\", \"content\": \"You are writing a script for an AI avatar presenter on a faceless real estate channel.\\nThe avatar can: speak naturally, gesture subtly, hold eye contact.\\nThe avatar CANNOT: walk around, hold props, point at things off-screen.\\n\\nTopic: {{ $json.topic }}\\nLength: {{ $json.format === 'shorts' ? '60 seconds for Shorts' : '6-8 minutes for long-form' }}\\nCTA: {{ $json.cta }}\\n\\nRules:\\n- Write ONLY what the avatar speaks\\n- Sentences average 10-14 words. Vary rhythm.\\n- Spell acronyms phonetically (G-H-L not GHL)\\n- Open with a 2-sentence hook that earns the next 15 seconds\\n- End with one specific CTA\\n\\nThen in a SECOND block starting with B-ROLL CUES:, list every B-roll cutaway with timestamp and visual description as JSON array.\"}]"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Generate Script (Claude)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1120, 200]
+    },
+    {
+      "parameters": {
+        "jsCode": "const content = $input.first().json.content[0].text;\nconst parts = content.split('B-ROLL CUES:');\nconst script = parts[0].trim();\nlet brollRaw = parts[1] ? parts[1].trim() : '[]';\n\n// extract JSON array from b-roll block\nconst match = brollRaw.match(/\\[.*\\]/s);\nconst broll = match ? match[0] : '[]';\n\nreturn [{ json: { script, broll, ...($input.first().json) } }];"
+      },
+      "name": "Split Script + B-Roll",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1340, 200]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "anthropic-version", "value": "2023-06-01" },
+            { "name": "x-api-key", "value": "={{ $env.ANTHROPIC_API_KEY }}" }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            { "name": "model", "value": "claude-opus-4-7" },
+            { "name": "max_tokens", "value": "2048" },
+            {
+              "name": "messages",
+              "value": "=[{\"role\": \"user\", \"content\": \"Review this avatar script for words or phrases the AI voice may mispronounce.\\n\\nFix:\\n- Acronyms: spell phonetically (GHL → G-H-L)\\n- Numbers over 1000: write as words (12,000 → twelve thousand)\\n- Em-dashes and ellipses: replace with commas or periods\\n- Brand names commonly butchered by TTS\\n\\nReturn ONLY the cleaned script. No preamble.\\n\\nScript:\\n{{ $json.script }}\"}]"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Pronunciation Cleanup (Claude)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1560, 200]
+    },
+    {
+      "parameters": {
+        "jsCode": "const cleaned = $input.first().json.content[0].text.trim();\nreturn [{ json: { ...($input.first().json), cleanedScript: cleaned } }];"
+      },
+      "name": "Extract Cleaned Script",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1780, 200]
+    },
+    {
+      "parameters": {
+        "operation": "create",
+        "folderId": "={{ $env.SCRIPTS_FOLDER_ID }}",
+        "title": "={{ $now.format('YYYY-MM-DD') }}-{{ $json.topic.toLowerCase().replace(/\\s+/g, '-').replace(/[^a-z0-9-]/g, '') }}",
+        "content": "={{ $json.cleanedScript }}"
+      },
+      "name": "Save Script to Drive",
+      "type": "n8n-nodes-base.googleDocs",
+      "typeVersion": 2,
+      "position": [2000, 100]
+    },
+    {
+      "parameters": {
+        "operation": "create",
+        "folderId": "={{ $env.BROLL_FOLDER_ID }}",
+        "title": "broll-={{ $now.format('YYYY-MM-DD') }}-{{ $json.topic.toLowerCase().replace(/\\s+/g, '-').replace(/[^a-z0-9-]/g, '') }}",
+        "content": "={{ $json.broll }}"
+      },
+      "name": "Save B-Roll Cues to Drive",
+      "type": "n8n-nodes-base.googleDocs",
+      "typeVersion": 2,
+      "position": [2000, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.heygen.com/v2/video/generate",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "X-Api-Key", "value": "={{ $env.HEYGEN_API_KEY }}" },
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "video_inputs",
+              "value": "=[{\"character\":{\"type\":\"avatar\",\"avatar_id\":\"{{ $json.avatar_id }}\",\"avatar_style\":\"normal\"},\"voice\":{\"type\":\"text\",\"input_text\":\"{{ $json.cleanedScript }}\",\"voice_id\":\"{{ $json.voice_id }}\",\"speed\":1.0},\"background\":{\"type\":\"color\",\"value\":\"#f5f5f5\"}}]"
+            },
+            { "name": "dimension", "value": "={\"width\":1920,\"height\":1080}" }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Submit HeyGen Render",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [2220, 200]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "sheetId": "={{ $env.CONTENT_SHEET_ID }}",
+        "sheetName": "ideas",
+        "columnToMatchOn": "id",
+        "valueToMatchOn": "={{ $json.id }}",
+        "fieldsUi": {
+          "values": [
+            { "column": "status", "fieldValue": "RENDERING" },
+            { "column": "heygen_video_id", "fieldValue": "={{ $json.data.video_id }}" },
+            { "column": "script_url", "fieldValue": "={{ $('Save Script to Drive').item.json.webViewLink }}" },
+            { "column": "broll_url", "fieldValue": "={{ $('Save B-Roll Cues to Drive').item.json.webViewLink }}" }
+          ]
+        }
+      },
+      "name": "Update Sheet: RENDERING",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [2440, 200]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "minutes", "minutesInterval": 1 }]
+        }
+      },
+      "name": "Poll Render Status (Every 60s)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [240, 600]
+    },
+    {
+      "parameters": {
+        "operation": "readRows",
+        "sheetId": "={{ $env.CONTENT_SHEET_ID }}",
+        "sheetName": "ideas",
+        "filtersUI": {
+          "conditions": [
+            { "keyName": "status", "condition": "equal", "keyValue": "RENDERING" }
+          ]
+        }
+      },
+      "name": "Fetch RENDERING Rows",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [460, 600]
+    },
+    {
+      "parameters": {
+        "url": "=https://api.heygen.com/v1/video_status.get?video_id={{ $json.heygen_video_id }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "X-Api-Key", "value": "={{ $env.HEYGEN_API_KEY }}" }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Check HeyGen Status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [680, 600]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.data.status }}",
+              "operation": "equal",
+              "value2": "completed"
+            }
+          ]
+        }
+      },
+      "name": "Render Complete?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [900, 600]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.data.video_url }}",
+        "options": { "response": { "response": { "responseFormat": "file" } } }
+      },
+      "name": "Download MP4",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1120, 500]
+    },
+    {
+      "parameters": {
+        "operation": "upload",
+        "folderId": "={{ $env.RENDERS_FOLDER_ID }}",
+        "binaryPropertyName": "data",
+        "fileName": "={{ $now.format('YYYY-MM-DD') }}-{{ $('Fetch RENDERING Rows').item.json.topic.toLowerCase().replace(/\\s+/g, '-').replace(/[^a-z0-9-]/g, '') }}.mp4"
+      },
+      "name": "Upload MP4 to Drive",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [1340, 500]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "sheetId": "={{ $env.CONTENT_SHEET_ID }}",
+        "sheetName": "ideas",
+        "columnToMatchOn": "heygen_video_id",
+        "valueToMatchOn": "={{ $('Fetch RENDERING Rows').item.json.heygen_video_id }}",
+        "fieldsUi": {
+          "values": [
+            { "column": "status", "fieldValue": "RENDERED" },
+            { "column": "render_mp4_url", "fieldValue": "={{ $json.webViewLink }}" }
+          ]
+        }
+      },
+      "name": "Update Sheet: RENDERED",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [1560, 500]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": "={{ $env.SLACK_CHANNEL_CONTENT }}",
+        "text": "=:clapper: *Render complete:* {{ $('Fetch RENDERING Rows').item.json.topic }}\nReady for B-roll assembly.",
+        "otherOptions": {}
+      },
+      "name": "Slack: Render Ready",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2,
+      "position": [1780, 500]
+    }
+  ],
+  "connections": {
+    "Poll Every 15 Minutes": { "main": [[{ "node": "Fetch Approved Ideas", "type": "main", "index": 0 }]] },
+    "Fetch Approved Ideas": { "main": [[{ "node": "Any New Ideas?", "type": "main", "index": 0 }]] },
+    "Any New Ideas?": { "main": [[{ "node": "Process One at a Time", "type": "main", "index": 0 }]] },
+    "Process One at a Time": { "main": [[{ "node": "Generate Script (Claude)", "type": "main", "index": 0 }]] },
+    "Generate Script (Claude)": { "main": [[{ "node": "Split Script + B-Roll", "type": "main", "index": 0 }]] },
+    "Split Script + B-Roll": { "main": [[{ "node": "Pronunciation Cleanup (Claude)", "type": "main", "index": 0 }]] },
+    "Pronunciation Cleanup (Claude)": { "main": [[{ "node": "Extract Cleaned Script", "type": "main", "index": 0 }]] },
+    "Extract Cleaned Script": {
+      "main": [[
+        { "node": "Save Script to Drive", "type": "main", "index": 0 },
+        { "node": "Save B-Roll Cues to Drive", "type": "main", "index": 0 },
+        { "node": "Submit HeyGen Render", "type": "main", "index": 0 }
+      ]]
+    },
+    "Submit HeyGen Render": { "main": [[{ "node": "Update Sheet: RENDERING", "type": "main", "index": 0 }]] },
+    "Poll Render Status (Every 60s)": { "main": [[{ "node": "Fetch RENDERING Rows", "type": "main", "index": 0 }]] },
+    "Fetch RENDERING Rows": { "main": [[{ "node": "Check HeyGen Status", "type": "main", "index": 0 }]] },
+    "Check HeyGen Status": { "main": [[{ "node": "Render Complete?", "type": "main", "index": 0 }]] },
+    "Render Complete?": { "main": [[{ "node": "Download MP4", "type": "main", "index": 0 }]] },
+    "Download MP4": { "main": [[{ "node": "Upload MP4 to Drive", "type": "main", "index": 0 }]] },
+    "Upload MP4 to Drive": { "main": [[{ "node": "Update Sheet: RENDERED", "type": "main", "index": 0 }]] },
+    "Update Sheet: RENDERED": { "main": [[{ "node": "Slack: Render Ready", "type": "main", "index": 0 }]] }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveExecutionProgress": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "tags": ["real-estate-avatar", "phase1"],
+  "pinData": {}
+}

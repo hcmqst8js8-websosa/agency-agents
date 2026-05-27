@@ -1,0 +1,347 @@
+{
+  "name": "Phase 3 — Thumbnail + YouTube Publish + Shorts Repurpose",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "minutes", "minutesInterval": 10 }]
+        }
+      },
+      "name": "Poll Every 10 Minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "operation": "readRows",
+        "sheetId": "={{ $env.CONTENT_SHEET_ID }}",
+        "sheetName": "ideas",
+        "filtersUI": {
+          "conditions": [
+            { "keyName": "status", "condition": "equal", "keyValue": "FINAL_READY" }
+          ]
+        }
+      },
+      "name": "Fetch FINAL_READY Rows",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "anthropic-version", "value": "2023-06-01" },
+            { "name": "x-api-key", "value": "={{ $env.ANTHROPIC_API_KEY }}" }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            { "name": "model", "value": "claude-opus-4-7" },
+            { "name": "max_tokens", "value": "2048" },
+            {
+              "name": "messages",
+              "value": "=[{\"role\":\"user\",\"content\":\"Generate YouTube metadata for a real estate video.\\n\\nTopic: {{ $json.topic }}\\nCTA URL: {{ $json.cta }}\\n\\nReturn a JSON object with these exact keys:\\n- title: under 60 chars, primary keyword included, curiosity-gap format\\n- description: 300-500 chars, CTA link in first 150 chars, includes timestamps placeholder\\n- tags: array of 15 strings, mix broad and long-tail real estate keywords\\n- chapters: array of {time, title} objects, one per 60-90 seconds\\n- pinned_comment: first comment to post for engagement\\n\\nReturn ONLY the JSON object. No preamble.\"}]"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Generate YouTube Metadata",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const text = $input.first().json.content[0].text.trim();\nconst match = text.match(/\\{.*\\}/s);\nif (!match) throw new Error('No JSON in Claude response');\nconst metadata = JSON.parse(match[0]);\nreturn [{ json: { metadata, ...($input.first().json) } }];"
+      },
+      "name": "Parse Metadata JSON",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "anthropic-version", "value": "2023-06-01" },
+            { "name": "x-api-key", "value": "={{ $env.ANTHROPIC_API_KEY }}" }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            { "name": "model", "value": "claude-opus-4-7" },
+            { "name": "max_tokens", "value": "1024" },
+            {
+              "name": "messages",
+              "value": "=[{\"role\":\"user\",\"content\":\"Generate 3 YouTube thumbnail concepts for a real estate video titled: \\\"{{ $json.metadata.title }}\\\"\\n\\nEach concept must include:\\n- A still of an AI avatar with one clear emotion: shock, intrigue, or knowing smile\\n- 3 words or fewer of overlay text\\n- One prop or visual element hinting at the topic\\n- High contrast color palette against YouTube's white background\\n\\nFor each concept return JSON:\\n{\\\"image_prompt\\\": \\\"...\\\", \\\"overlay_text\\\": \\\"...\\\", \\\"emotion\\\": \\\"...\\\", \\\"ctr_reason\\\": \\\"\\\"}\\n\\nReturn a JSON array of 3 objects. No preamble.\"}]"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Generate Thumbnail Concepts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1120, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const text = $input.first().json.content[0].text.trim();\nconst match = text.match(/\\[.*\\]/s);\nif (!match) throw new Error('No JSON array in Claude response');\nconst concepts = JSON.parse(match[0]);\n// Use first concept as default\nconst primary = concepts[0];\nreturn [{ json: { thumbnail_concepts: concepts, primary_concept: primary, ...($input.first().json) } }];"
+      },
+      "name": "Parse Thumbnail Concepts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1340, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash-exp:generateContent?key={{ $env.GEMINI_API_KEY }}",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "contents",
+              "value": "=[{\"parts\":[{\"text\":\"{{ $json.primary_concept.image_prompt }} YouTube thumbnail style, bold colors, high contrast, no text in image.\"}]}]"
+            },
+            {
+              "name": "generationConfig",
+              "value": "={\"responseModalities\":[\"IMAGE\"]}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Generate Thumbnail Image",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1560, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const parts = $input.first().json.candidates[0].content.parts;\nconst imagePart = parts.find(p => p.inlineData);\nif (!imagePart) throw new Error('No image in response');\n\nreturn [{\n  json: { ...$input.first().json },\n  binary: {\n    data: {\n      data: imagePart.inlineData.data,\n      mimeType: imagePart.inlineData.mimeType || 'image/jpeg',\n      fileName: 'thumbnail-v1.jpg'\n    }\n  }\n}];"
+      },
+      "name": "Decode Thumbnail",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1780, 300]
+    },
+    {
+      "parameters": {
+        "operation": "upload",
+        "folderId": "={{ $env.THUMBNAILS_FOLDER_ID }}",
+        "binaryPropertyName": "data",
+        "fileName": "={{ $json.topic.toLowerCase().replace(/\\s+/g, '-').replace(/[^a-z0-9-]/g, '') }}-thumbnail-v1.jpg"
+      },
+      "name": "Upload Thumbnail to Drive",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [2000, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://www.googleapis.com/upload/youtube/v3/videos",
+        "authentication": "oAuth2",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            { "name": "part", "value": "snippet,status" },
+            { "name": "uploadType", "value": "resumable" }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "X-Upload-Content-Type", "value": "video/mp4" }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={\n  \"snippet\": {\n    \"title\": \"{{ $json.metadata.title }}\",\n    \"description\": \"{{ $json.metadata.description }}\",\n    \"tags\": {{ JSON.stringify($json.metadata.tags) }},\n    \"categoryId\": \"22\"\n  },\n  \"status\": {\n    \"privacyStatus\": \"private\",\n    \"selfDeclaredMadeForKids\": false,\n    \"madeForKids\": false,\n    \"containsSyntheticMedia\": true,\n    \"publishAt\": \"{{ $json.publish_date }}\"\n  }\n}",
+        "options": {}
+      },
+      "name": "YouTube Upload",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [2220, 300]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "sheetId": "={{ $env.CONTENT_SHEET_ID }}",
+        "sheetName": "ideas",
+        "columnToMatchOn": "topic",
+        "valueToMatchOn": "={{ $json.topic }}",
+        "fieldsUi": {
+          "values": [
+            { "column": "status", "fieldValue": "SCHEDULED" },
+            { "column": "youtube_video_id", "fieldValue": "={{ $json.id }}" }
+          ]
+        }
+      },
+      "name": "Update Sheet: SCHEDULED",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [2440, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.opus.pro/v1/clips",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Authorization", "value": "=Bearer {{ $env.OPUSCLIP_API_KEY }}" },
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            { "name": "video_url", "value": "={{ $json.final_mp4_url }}" },
+            { "name": "num_clips", "value": "5" },
+            { "name": "min_duration", "value": "30" },
+            { "name": "max_duration", "value": "59" },
+            { "name": "aspect_ratio", "value": "9:16" },
+            { "name": "add_captions", "value": "true" }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Submit Opus Clip Job",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [2660, 300]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": "={{ $env.SLACK_CHANNEL_CONTENT }}",
+        "text": "=:rocket: *Scheduled:* {{ $json.topic }}\nPublishes: {{ $json.publish_date }}\nYouTube ID: {{ $json.youtube_video_id }}\n\nOpus Clip job submitted for Shorts generation.",
+        "otherOptions": {}
+      },
+      "name": "Slack: Published + Shorts Queued",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2,
+      "position": [2880, 300]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "hours", "hoursInterval": 24 }],
+          "cronExpression": "0 9 * * *"
+        }
+      },
+      "name": "Daily 9am UTC — Comment Replies",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [240, 700]
+    },
+    {
+      "parameters": {
+        "operation": "readRows",
+        "sheetId": "={{ $env.CONTENT_SHEET_ID }}",
+        "sheetName": "ideas",
+        "filtersUI": {
+          "conditions": [
+            { "keyName": "status", "condition": "equal", "keyValue": "LIVE" }
+          ]
+        }
+      },
+      "name": "Fetch LIVE Videos",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [460, 700]
+    },
+    {
+      "parameters": {
+        "url": "=https://www.googleapis.com/youtube/v3/commentThreads?part=snippet&videoId={{ $json.youtube_video_id }}&maxResults=50&order=time",
+        "authentication": "oAuth2",
+        "options": {}
+      },
+      "name": "Fetch New Comments",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [680, 700]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "anthropic-version", "value": "2023-06-01" },
+            { "name": "x-api-key", "value": "={{ $env.ANTHROPIC_API_KEY }}" }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            { "name": "model", "value": "claude-haiku-4-5-20251001" },
+            { "name": "max_tokens", "value": "512" },
+            {
+              "name": "messages",
+              "value": "=[{\"role\":\"user\",\"content\":\"Draft a reply to this YouTube comment on a real estate AI automation video.\\nBe helpful, 1-2 sentences, end with a question or CTA: {{ $env.LEAD_MAGNET_URL }}\\nTone: confident, practical, direct.\\n\\nComment: {{ $json.items[0].snippet.topLevelComment.snippet.textOriginal }}\"}]"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Draft Comment Replies (Claude)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [900, 700]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": "={{ $env.SLACK_CHANNEL_COMMENTS }}",
+        "text": "=:speech_balloon: *Comment reply pending approval*\n\nVideo: {{ $('Fetch LIVE Videos').item.json.topic }}\nComment: {{ $('Fetch New Comments').item.json.items[0].snippet.topLevelComment.snippet.textOriginal }}\n\n*Suggested reply:*\n{{ $json.content[0].text }}\n\nReply `approve [comment_id]` to post.",
+        "otherOptions": {}
+      },
+      "name": "Slack: Comment Queue",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2,
+      "position": [1120, 700]
+    }
+  ],
+  "connections": {
+    "Poll Every 10 Minutes": { "main": [[{ "node": "Fetch FINAL_READY Rows", "type": "main", "index": 0 }]] },
+    "Fetch FINAL_READY Rows": { "main": [[{ "node": "Generate YouTube Metadata", "type": "main", "index": 0 }]] },
+    "Generate YouTube Metadata": { "main": [[{ "node": "Parse Metadata JSON", "type": "main", "index": 0 }]] },
+    "Parse Metadata JSON": { "main": [[{ "node": "Generate Thumbnail Concepts", "type": "main", "index": 0 }]] },
+    "Generate Thumbnail Concepts": { "main": [[{ "node": "Parse Thumbnail Concepts", "type": "main", "index": 0 }]] },
+    "Parse Thumbnail Concepts": { "main": [[{ "node": "Generate Thumbnail Image", "type": "main", "index": 0 }]] },
+    "Generate Thumbnail Image": { "main": [[{ "node": "Decode Thumbnail", "type": "main", "index": 0 }]] },
+    "Decode Thumbnail": { "main": [[{ "node": "Upload Thumbnail to Drive", "type": "main", "index": 0 }]] },
+    "Upload Thumbnail to Drive": { "main": [[{ "node": "YouTube Upload", "type": "main", "index": 0 }]] },
+    "YouTube Upload": { "main": [[{ "node": "Update Sheet: SCHEDULED", "type": "main", "index": 0 }]] },
+    "Update Sheet: SCHEDULED": { "main": [[{ "node": "Submit Opus Clip Job", "type": "main", "index": 0 }]] },
+    "Submit Opus Clip Job": { "main": [[{ "node": "Slack: Published + Shorts Queued", "type": "main", "index": 0 }]] },
+    "Daily 9am UTC — Comment Replies": { "main": [[{ "node": "Fetch LIVE Videos", "type": "main", "index": 0 }]] },
+    "Fetch LIVE Videos": { "main": [[{ "node": "Fetch New Comments", "type": "main", "index": 0 }]] },
+    "Fetch New Comments": { "main": [[{ "node": "Draft Comment Replies (Claude)", "type": "main", "index": 0 }]] },
+    "Draft Comment Replies (Claude)": { "main": [[{ "node": "Slack: Comment Queue", "type": "main", "index": 0 }]] }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveExecutionProgress": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "tags": ["real-estate-avatar", "phase3"],
+  "pinData": {}
+}
