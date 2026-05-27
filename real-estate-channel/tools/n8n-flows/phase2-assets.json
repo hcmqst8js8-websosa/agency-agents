@@ -1,0 +1,465 @@
+{
+  "name": "Phase 2 — Asset Generation",
+  "nodes": [
+    {
+      "id": "node-webhook-script-approved",
+      "name": "Webhook — Script Approved",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [100, 300],
+      "parameters": {
+        "path": "script-approved",
+        "httpMethod": "POST",
+        "responseMode": "lastNode",
+        "responseData": "allEntries"
+      }
+    },
+    {
+      "id": "node-drive-download-script",
+      "name": "Google Drive — Download Script",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [300, 300],
+      "parameters": {
+        "operation": "download",
+        "fileId": {
+          "__rl": true,
+          "value": "={{ $json.body.script_drive_url }}",
+          "mode": "url"
+        },
+        "options": {}
+      },
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "PLACEHOLDER_GOOGLE_DRIVE_CRED_ID",
+          "name": "Google Drive"
+        }
+      }
+    },
+    {
+      "id": "node-extract-voiceover-text",
+      "name": "Extract Voiceover Text",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [500, 300],
+      "parameters": {
+        "jsCode": "const script = $input.first().json.data || Buffer.from($input.first().binary?.data?.data || '', 'base64').toString('utf-8');\nconst voiceoverOnly = script\n  .replace(/\\[B-ROLL:[^\\]]*\\]/g, '')\n  .replace(/\\[SECTION:[^\\]]*\\]/g, '')\n  .replace(/\\[(HOOK|PROMISE|PATTERN_INTERRUPT|CTA)\\]/g, '')\n  .replace(/\\n{3,}/g, '\\n\\n')\n  .trim();\nreturn [{ json: { voiceover_text: voiceoverOnly, full_script: script, slug: $('Webhook — Script Approved').first().json.body.slug, title: $('Webhook — Script Approved').first().json.body.title } }];"
+      }
+    },
+    {
+      "id": "node-elevenlabs-tts",
+      "name": "ElevenLabs — Generate Voiceover",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [700, 300],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.elevenlabs.io/v1/text-to-speech/21m00Tcm4TlvDq8ikWAM",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "xi-api-key", "value": "={{ $credentials.httpHeaderAuth.value }}" },
+            { "name": "Accept", "value": "audio/mpeg" }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "=",
+              "value": "={{ JSON.stringify({ text: $json.voiceover_text, model_id: 'eleven_multilingual_v2', voice_settings: { stability: 0.5, similarity_boost: 0.75, speed: 1.0 } }) }}"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "data"
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "PLACEHOLDER_ELEVENLABS_CRED_ID",
+          "name": "ElevenLabs API Key"
+        }
+      }
+    },
+    {
+      "id": "node-drive-upload-vo",
+      "name": "Google Drive — Upload Voiceover",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [900, 300],
+      "parameters": {
+        "operation": "upload",
+        "name": "=vo-{{ $('Extract Voiceover Text').first().json.slug }}.mp3",
+        "parents": ["={{ $env.GOOGLE_DRIVE_FOLDER_ID }}"],
+        "inputDataFieldName": "data",
+        "mimeType": "audio/mpeg",
+        "options": {}
+      },
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "PLACEHOLDER_GOOGLE_DRIVE_CRED_ID",
+          "name": "Google Drive"
+        }
+      }
+    },
+    {
+      "id": "node-claude-broll-prompts",
+      "name": "Claude — Generate B-Roll Prompts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [700, 500],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "anthropic-version", "value": "2023-06-01" },
+            { "name": "x-api-key", "value": "={{ $credentials.httpHeaderAuth.value }}" }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "=",
+              "value": "={{ JSON.stringify({ model: 'claude-opus-4-5', max_tokens: 3000, messages: [{ role: 'user', content: $env.PROMPT_5_5.replace('[SCRIPT_TEXT]', $('Extract Voiceover Text').first().json.full_script) }] }) }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "PLACEHOLDER_ANTHROPIC_CRED_ID",
+          "name": "Anthropic API Key"
+        }
+      }
+    },
+    {
+      "id": "node-parse-broll",
+      "name": "Parse B-Roll Prompts JSON",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 500],
+      "parameters": {
+        "jsCode": "const responseText = $input.first().json.content[0].text;\nconst cleaned = responseText.replace(/```json\\n?/g, '').replace(/```\\n?/g, '').trim();\nconst prompts = JSON.parse(cleaned);\nreturn prompts.map(p => ({ json: p }));"
+      }
+    },
+    {
+      "id": "node-claude-thumb-concepts",
+      "name": "Claude — Generate Thumbnail Concepts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [700, 700],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "anthropic-version", "value": "2023-06-01" },
+            { "name": "x-api-key", "value": "={{ $credentials.httpHeaderAuth.value }}" }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "=",
+              "value": "={{ JSON.stringify({ model: 'claude-opus-4-5', max_tokens: 1500, messages: [{ role: 'user', content: $env.PROMPT_5_6.replace('[VIDEO_TITLE]', $('Webhook — Script Approved').first().json.body.title).replace('[KEY_HOOK]', '') }] }) }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "PLACEHOLDER_ANTHROPIC_CRED_ID",
+          "name": "Anthropic API Key"
+        }
+      }
+    },
+    {
+      "id": "node-parse-thumbs",
+      "name": "Parse Thumbnail Concepts JSON",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 700],
+      "parameters": {
+        "jsCode": "const responseText = $input.first().json.content[0].text;\nconst cleaned = responseText.replace(/```json\\n?/g, '').replace(/```\\n?/g, '').trim();\nconst concepts = JSON.parse(cleaned);\nconst slug = $('Webhook — Script Approved').first().json.body.slug;\nreturn concepts.map((c, i) => ({ json: { ...c, output_filename: `thumb-${slug}-${i+1}.png` } }));"
+      }
+    },
+    {
+      "id": "node-split-broll",
+      "name": "Loop B-Roll Images",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [1100, 500],
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      }
+    },
+    {
+      "id": "node-gemini-broll",
+      "name": "Gemini — Generate B-Roll Image",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1300, 500],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash-exp:generateContent?key={{ $env.GOOGLE_API_KEY }}",
+        "sendBody": true,
+        "contentType": "json",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "=",
+              "value": "={{ JSON.stringify({ contents: [{ parts: [{ text: $json.image_prompt }] }], generationConfig: { responseModalities: ['IMAGE'] } }) }}"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "node-extract-broll-image",
+      "name": "Extract B-Roll Image Bytes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1500, 500],
+      "parameters": {
+        "jsCode": "const response = $input.first().json;\nconst imagePart = response.candidates?.[0]?.content?.parts?.find(p => p.inlineData?.mimeType?.startsWith('image/'));\nif (!imagePart) throw new Error('No image in Gemini response for cue ' + $input.first().json.cue_number);\nconst cueNum = String($input.first().json.cue_number || 0).padStart(2, '0');\nconst slug = $('Webhook — Script Approved').first().json.body.slug;\nreturn [{ json: { imageBase64: imagePart.inlineData.data, mimeType: imagePart.inlineData.mimeType, filename: `broll-${slug}-${cueNum}.png` } }];"
+      }
+    },
+    {
+      "id": "node-drive-upload-broll",
+      "name": "Google Drive — Upload B-Roll Image",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [1700, 500],
+      "parameters": {
+        "operation": "upload",
+        "name": "={{ $json.filename }}",
+        "parents": ["={{ $env.GOOGLE_DRIVE_FOLDER_ID }}"],
+        "inputDataFieldName": "imageBase64",
+        "mimeType": "image/png",
+        "options": {}
+      },
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "PLACEHOLDER_GOOGLE_DRIVE_CRED_ID",
+          "name": "Google Drive"
+        }
+      }
+    },
+    {
+      "id": "node-split-thumbs",
+      "name": "Loop Thumbnail Images",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [1100, 700],
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      }
+    },
+    {
+      "id": "node-gemini-thumb",
+      "name": "Gemini — Generate Thumbnail Image",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1300, 700],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash-exp:generateContent?key={{ $env.GOOGLE_API_KEY }}",
+        "sendBody": true,
+        "contentType": "json",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "=",
+              "value": "={{ JSON.stringify({ contents: [{ parts: [{ text: $json.image_prompt }] }], generationConfig: { responseModalities: ['IMAGE'] } }) }}"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "node-extract-thumb-image",
+      "name": "Extract Thumbnail Image Bytes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1500, 700],
+      "parameters": {
+        "jsCode": "const response = $input.first().json;\nconst imagePart = response.candidates?.[0]?.content?.parts?.find(p => p.inlineData?.mimeType?.startsWith('image/'));\nif (!imagePart) throw new Error('No image in Gemini response for thumbnail ' + $input.first().json.concept_number);\nreturn [{ json: { imageBase64: imagePart.inlineData.data, mimeType: imagePart.inlineData.mimeType, filename: $input.first().json.output_filename } }];"
+      }
+    },
+    {
+      "id": "node-drive-upload-thumb",
+      "name": "Google Drive — Upload Thumbnail",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [1700, 700],
+      "parameters": {
+        "operation": "upload",
+        "name": "={{ $json.filename }}",
+        "parents": ["={{ $env.GOOGLE_DRIVE_FOLDER_ID }}"],
+        "inputDataFieldName": "imageBase64",
+        "mimeType": "image/png",
+        "options": {}
+      },
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "PLACEHOLDER_GOOGLE_DRIVE_CRED_ID",
+          "name": "Google Drive"
+        }
+      }
+    },
+    {
+      "id": "node-sheets-assets-ready",
+      "name": "Google Sheets — Mark Assets Ready",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1900, 500],
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.GOOGLE_SHEETS_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Ideas",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "slug": "={{ $('Webhook — Script Approved').first().json.body.slug }}",
+            "status": "assets_ready"
+          }
+        }
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "PLACEHOLDER_GOOGLE_SHEETS_CRED_ID",
+          "name": "Google Sheets"
+        }
+      }
+    },
+    {
+      "id": "node-slack-assets-ready",
+      "name": "Slack — Notify Assets Ready",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2100, 500],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SLACK_WEBHOOK_URL }}",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "=",
+              "value": "={{ JSON.stringify({ text: `*🎨 Assets ready for QA*\\n\\nVideo: *${$('Webhook — Script Approved').first().json.body.title}*\\nSlug: ${$('Webhook — Script Approved').first().json.body.slug}\\nDrive folder: ${$env.GOOGLE_DRIVE_FOLDER_ID}\\n\\nReview assets, then POST to /webhook/assets-ready to trigger assembly.` }) }}"
+            }
+          ]
+        },
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Webhook — Script Approved": {
+      "main": [[{ "node": "Google Drive — Download Script", "type": "main", "index": 0 }]]
+    },
+    "Google Drive — Download Script": {
+      "main": [[{ "node": "Extract Voiceover Text", "type": "main", "index": 0 }]]
+    },
+    "Extract Voiceover Text": {
+      "main": [
+        [
+          { "node": "ElevenLabs — Generate Voiceover", "type": "main", "index": 0 },
+          { "node": "Claude — Generate B-Roll Prompts", "type": "main", "index": 0 },
+          { "node": "Claude — Generate Thumbnail Concepts", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "ElevenLabs — Generate Voiceover": {
+      "main": [[{ "node": "Google Drive — Upload Voiceover", "type": "main", "index": 0 }]]
+    },
+    "Claude — Generate B-Roll Prompts": {
+      "main": [[{ "node": "Parse B-Roll Prompts JSON", "type": "main", "index": 0 }]]
+    },
+    "Parse B-Roll Prompts JSON": {
+      "main": [[{ "node": "Loop B-Roll Images", "type": "main", "index": 0 }]]
+    },
+    "Loop B-Roll Images": {
+      "main": [
+        [{ "node": "Gemini — Generate B-Roll Image", "type": "main", "index": 0 }],
+        [{ "node": "Google Sheets — Mark Assets Ready", "type": "main", "index": 0 }]
+      ]
+    },
+    "Gemini — Generate B-Roll Image": {
+      "main": [[{ "node": "Extract B-Roll Image Bytes", "type": "main", "index": 0 }]]
+    },
+    "Extract B-Roll Image Bytes": {
+      "main": [[{ "node": "Google Drive — Upload B-Roll Image", "type": "main", "index": 0 }]]
+    },
+    "Google Drive — Upload B-Roll Image": {
+      "main": [[{ "node": "Loop B-Roll Images", "type": "main", "index": 0 }]]
+    },
+    "Claude — Generate Thumbnail Concepts": {
+      "main": [[{ "node": "Parse Thumbnail Concepts JSON", "type": "main", "index": 0 }]]
+    },
+    "Parse Thumbnail Concepts JSON": {
+      "main": [[{ "node": "Loop Thumbnail Images", "type": "main", "index": 0 }]]
+    },
+    "Loop Thumbnail Images": {
+      "main": [
+        [{ "node": "Gemini — Generate Thumbnail Image", "type": "main", "index": 0 }],
+        [{ "node": "Google Sheets — Mark Assets Ready", "type": "main", "index": 0 }]
+      ]
+    },
+    "Gemini — Generate Thumbnail Image": {
+      "main": [[{ "node": "Extract Thumbnail Image Bytes", "type": "main", "index": 0 }]]
+    },
+    "Extract Thumbnail Image Bytes": {
+      "main": [[{ "node": "Google Drive — Upload Thumbnail", "type": "main", "index": 0 }]]
+    },
+    "Google Drive — Upload Thumbnail": {
+      "main": [[{ "node": "Loop Thumbnail Images", "type": "main", "index": 0 }]]
+    },
+    "Google Sheets — Mark Assets Ready": {
+      "main": [[{ "node": "Slack — Notify Assets Ready", "type": "main", "index": 0 }]]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "tags": ["real-estate-channel", "phase2", "assets"],
+  "meta": {
+    "instanceId": "real-estate-channel-pipeline",
+    "notes": "SETUP: Replace all PLACEHOLDER_*_CRED_ID values. Set env vars: GOOGLE_API_KEY, GOOGLE_DRIVE_FOLDER_ID, GOOGLE_SHEETS_ID, SLACK_WEBHOOK_URL. Set PROMPT_5_5 and PROMPT_5_6 env vars with the full prompt text from prompts/5.5-broll-prompts.md and prompts/5.6-thumbnail-concepts.md."
+  }
+}
